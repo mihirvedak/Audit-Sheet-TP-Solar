@@ -38,10 +38,19 @@ the fetch method used.
   `SIL_CONS_01` = `TPSGCPGS_MANUAL`·D0 (kg) and `AR_CONS_01` = `TPSGCPGS_MANUAL`·D1
   (m³), added 2026-11-24, use the default consumption op (last − first reading in
   the period); the device exists but had sent no data as of 2026-11-24.
-  `NH3/N2O/CH4/H2/PH3_CONS_01` = `TPSGCPGS_B1`·D5/D37/D29/D21/D44 (kL), the
-  `TOT_*_TOT_REC` totalisers (cumulative, never decrease; data from 2026-11-12),
-  same default op. `TMA_CONS_01/02` and `BCL3_CONS_01` have no sensor yet → NA.
-  Units kg by default, kL on the B1 cards, m³ on AR_CONS_01.
+  **Stock-balance cards** (`op: "stockBalance"`, per the user's sheet of
+  2026-12-07): value = first reading of the main sensor + Σ manual entries in the
+  period − last reading of the main sensor (not clamped, can be negative; NA if
+  the main sensor has no reading in the period; no manual entries → 0). First /
+  last use the same 06:00 boundary snap as consumption meters. Main device =
+  the sheet's "Device id"; manual = `TPSGCPGS_MANUAL`:
+  NH3 = B1·D5 + M·D2, N2O = B1·D37 + M·D3, TMA_CONS_01 = A8·D2 + M·D4,
+  CH4 = B1·D29 + M·D5, H2 = B1·D21 + M·D6, PH3 = B1·D46 + M·D7,
+  BCL3 = B1·D13 + M·D8, TMA_CONS_02 = B1·D5 + M·D8 (as written on the sheet,
+  though B1·D5 is the ammonia total and M·D8 is shared with BCL3).
+  `…_MANUAL` devices are fetched at ≤ 60 s downscale so entries never merge.
+  Units kg on TMA_CONS_01/02 and BCL3_CONS_01, kL on the other B1 cards, m³ on
+  AR_CONS_01, kg otherwise.
 
 ## IOsense device rate limit (windowed data)
 - `getAutoDownSampledData` allows **100 devices per 30-second window** per

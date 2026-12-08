@@ -25,11 +25,16 @@ export interface CardConfig {
    *  - "average" → Σ consumption deltas ÷ count (mean per-meter consumption).
    *  - "latest"  → most recent reading in the window (last data point, NOT a
    *    delta); for a single-sensor card this is just that sensor's latest value.
+   *  - "stockBalance" → first reading of numerator[0] in the window + Σ of every
+   *    `manual` entry made in the window − last reading of numerator[0]
+   *    (opening + received − closing). Not clamped, so it can be negative.
    * Only meaningful for plain-total cards (no divisor/denominator).
    */
-  op?: "sum" | "average" | "latest";
+  op?: "sum" | "average" | "latest" | "stockBalance";
   /** Sensors summed for the numerator (cumulative consumption = last−first). */
   numerator: SourceTerm[];
+  /** stockBalance only: manual-entry sensors whose values in the window are summed. */
+  manual?: SourceTerm[];
   /** Single production normaliser → SUMMED (SEC = energy / production). */
   divisor?: SourceTerm;
   /** Ratio denominator → summed consumption deltas (recovery-type cards). */
@@ -748,13 +753,26 @@ const pgsConsumption = (token: string): CardConfig => ({
   method: "getAutoSampled",
   numerator: [term(token)],
 });
+// Stock balance, per the PGS consumption sheet (2026-12-07):
+//   (first reading of the main sensor + manual entries) − last reading of the
+//   main sensor. The main device is the sheet's "Device id" column; the manual
+//   entries are summed over the selected period.
+const pgsStock = (main: string, manual: string): CardConfig => ({
+  metric: "consumption",
+  method: "getAutoSampled",
+  op: "stockBalance",
+  numerator: [term(main)],
+  manual: [term(manual)],
+});
 export const PGS_CONSUMPTION_CONFIGS: Record<string, CardConfig> = {
-  // TPSGCPGS_B1 gas totalisers (kL)
-  NH3_CONS_01: pgsConsumption("TPSGCPGS_B1(D5)"),
-  N2O_CONS_01: pgsConsumption("TPSGCPGS_B1(D37)"),
-  CH4_CONS_01: pgsConsumption("TPSGCPGS_B1(D29)"),
-  H2_CONS_01: pgsConsumption("TPSGCPGS_B1(D21)"),
-  PH3_CONS_01: pgsConsumption("TPSGCPGS_B1(D44)"),
+  NH3_CONS_01: pgsStock("TPSGCPGS_B1(D5)", "TPSGCPGS_MANUAL(D2)"),
+  N2O_CONS_01: pgsStock("TPSGCPGS_B1(D37)", "TPSGCPGS_MANUAL(D3)"),
+  TMA_CONS_01: pgsStock("TPSGCPGS_A8(D2)", "TPSGCPGS_MANUAL(D4)"),
+  CH4_CONS_01: pgsStock("TPSGCPGS_B1(D29)", "TPSGCPGS_MANUAL(D5)"),
+  H2_CONS_01: pgsStock("TPSGCPGS_B1(D21)", "TPSGCPGS_MANUAL(D6)"),
+  PH3_CONS_01: pgsStock("TPSGCPGS_B1(D46)", "TPSGCPGS_MANUAL(D7)"),
+  BCL3_CONS_01: pgsStock("TPSGCPGS_B1(D13)", "TPSGCPGS_MANUAL(D8)"),
+  TMA_CONS_02: pgsStock("TPSGCPGS_B1(D5)", "TPSGCPGS_MANUAL(D8)"),
   SIL_CONS_01: pgsConsumption("TPSGCPGS_MANUAL(D0)"),
   AR_CONS_01: pgsConsumption("TPSGCPGS_MANUAL(D1)"),
   TMA_WT_01: pgsWeight("TPSGCPGS_A8(D2)"),

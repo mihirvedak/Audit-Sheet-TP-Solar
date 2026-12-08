@@ -315,12 +315,20 @@ export async function fetchSensorsServer(
   // never merge into one bucket) — but we cap their bucket at 1h so denser
   // production streams aren't dropped, without the huge cost of full resolution.
   const isProduction = (devID: string) => /_PRODUCTION_A1$/i.test(devID);
+  // Manual-entry devices (…_MANUAL) are also SUMMED (stock-balance cards add up
+  // every entry in the window). They hold only a few points, so fetch them at
+  // ~1 min resolution — two entries made close together must not merge.
+  const isManual = (devID: string) => /_MANUAL$/i.test(devID);
   const devConfig: DevCfg[] = pairs.map((p) => ({
     sTime,
     eTime,
     devID: p.devID,
     sensor: p.sensor,
-    downscale: isProduction(p.devID) ? Math.min(downscale, 3600) : downscale,
+    downscale: isProduction(p.devID)
+      ? Math.min(downscale, 3600)
+      : isManual(p.devID)
+        ? Math.min(downscale, 60)
+        : downscale,
   }));
   const CHUNK = 20;
   const keyOf = (d: { devID: string; sensor: string }) => `${d.devID}:${d.sensor}`;

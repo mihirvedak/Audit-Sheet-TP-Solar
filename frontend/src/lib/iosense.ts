@@ -476,6 +476,8 @@ export function pairsForCard(card: CardItem): { devID: string; sensor: string }[
       for (const t of cfg.denominator) pairs.push({ devID: t.device, sensor: t.sensor });
     if (cfg.subtract)
       for (const t of cfg.subtract) pairs.push({ devID: t.device, sensor: t.sensor });
+    if (cfg.manual)
+      for (const t of cfg.manual) pairs.push({ devID: t.device, sensor: t.sensor });
     return pairs;
   }
   if (card.liveConfig) {
@@ -579,7 +581,7 @@ export function computeFormulaValue(
 export interface SensorBreakdown {
   device: string;
   sensor: string;
-  role: "numerator" | "divisor" | "denominator" | "subtract";
+  role: "numerator" | "divisor" | "denominator" | "subtract" | "manual";
   firstTs: string | null;
   firstVal: number | null;
   lastTs: string | null;
@@ -588,6 +590,8 @@ export interface SensorBreakdown {
   hasData: boolean;
   /** Live cards: the sensor's latest reading is older than LIVE_FRESH_MS (or absent). */
   stale?: boolean;
+  /** Manual-entry rows: how many entries fall in the window. */
+  entries?: number;
 }
 
 // A live reading at most this old is "fresh"; past it the sensor counts as
@@ -729,6 +733,40 @@ export function breakdownForCard(
   ctx?: WindowCtx,
 ): SensorBreakdown[] {
   const cfg = card.config;
+  if (cfg?.op === "stockBalance") {
+    // Main sensor: first / last reading, contribution = first − last.
+    // Manual sensors: one row each, contribution = Σ entries in the window.
+    const b = stockBalance(cfg, map, ctx);
+    const main = cfg.numerator[0];
+    const iso = (x: Sample | null) => (x ? new Date(x.t).toISOString() : null);
+    const rows: SensorBreakdown[] = [
+      {
+        device: main.device,
+        sensor: main.sensor,
+        role: "numerator",
+        firstTs: iso(b.first),
+        firstVal: b.first?.v ?? null,
+        lastTs: iso(b.last),
+        lastVal: b.last?.v ?? null,
+        consumption: b.first && b.last ? b.first.v - b.last.v : 0,
+        hasData: !!(b.first && b.last),
+      },
+    ];
+    for (const m of b.manual)
+      rows.push({
+        device: m.device,
+        sensor: m.sensor,
+        role: "manual",
+        firstTs: null,
+        firstVal: null,
+        lastTs: m.lastTs,
+        lastVal: null,
+        consumption: m.sum,
+        hasData: m.count > 0,
+        entries: m.count,
+      });
+    return rows;
+  }
   if (cfg) {
     const rows = cfg.numerator.map((t) =>
       detail(t.device, t.sensor, "numerator", map, lastMap, ctx),
@@ -842,8 +880,40 @@ function sumDelta(
   return { total, any };
 }
 
+// Parts of a stock-balance card (op "stockBalance"): the main sensor's first and
+// last reading in the window (same boundary rule as consumption meters) and the
+// manual entries made inside the true window [startMs, endMs].
+function stockBalance(
+  cfg: NonNullable<CardItem["config"]>,
+  map: Map<string, SensorPoint>,
+  ctx?: WindowCtx,
+): {
+  first: Sample | null;
+  last: Sample | null;
+  manual: { device: string; sensor: string; sum: number; count: number; lastTs: string | null }[];
+} {
+  const main = cfg.numerator[0];
+  const s = samples(map.get(key(main.device, main.sensor)));
+  const first = ctx ? readingSampleAt(s, ctx.startMs) : (s[0] ?? null);
+  const last = ctx ? readingSampleAt(s, ctx.endMs) : (s[s.length - 1] ?? null);
+  const manual = (cfg.manual ?? []).map((t) => {
+    const inWin = samples(map.get(key(t.device, t.sensor))).filter(
+      (x) => !ctx || (x.t >= ctx.startMs && x.t <= ctx.endMs),
+    );
+    return {
+      device: t.device,
+      sensor: t.sensor,
+      sum: inWin.reduce((a, x) => a + x.v, 0),
+      count: inWin.length,
+      lastTs: inWin.length ? new Date(inWin[inWin.length - 1].t).toISOString() : null,
+    };
+  });
+  return { first, last, manual };
+}
+
 /**
  * Compute a configured consumption card's value:
+ *  - stockBalance        → first reading + Σ manual entries − last reading
  *  - divisor present     → Σ(numerator delta) / production SUM   (SEC, kWh/kWp)
  *  - denominator present → Σ(numerator delta) / Σ(denominator delta)  (ratio)
  *  - neither             → Σ(numerator delta)                    (plain total)
@@ -857,6 +927,15 @@ export function computeCardValue(
   if (!cfg) return "NA";
 
   const round2 = (n: number) => (Math.round(n * 100) / 100).toString();
+
+  // Stock balance: (first reading + manual entries) − last reading. NA when the
+  // main sensor has no reading in the window; no manual entries count as 0.
+  if (cfg.op === "stockBalance") {
+    const b = stockBalance(cfg, map, ctx);
+    if (!b.first || !b.last) return "NA";
+    const manual = b.manual.reduce((a, m) => a + m.sum, 0);
+    return (b.first.v + manual - b.last.v).toFixed(2);
+  }
 
   // "latest" → most recent reading in the window (last data point), averaged
   // across the numerator sensors (a single-sensor card → just its latest value).

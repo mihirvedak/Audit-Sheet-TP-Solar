@@ -89,6 +89,12 @@ function calcSummary(
   }
   if (card.config?.op === "latest")
     return `Latest reading in the selected window = ${value}${u}`;
+  if (card.config?.op === "stockBalance") {
+    const main = rows.find((r) => r.role === "numerator");
+    if (!main?.hasData) return "No data point from the main sensor in the selected period.";
+    const manual = rows.filter((r) => r.role === "manual").reduce((a, r) => a + r.consumption, 0);
+    return `First data point (${fmtNum(main.firstVal)}) + manual entries (${fmtNum(manual)}) − last data point (${fmtNum(main.lastVal)}) = ${value}${u}`;
+  }
   // Consumption cards: Σ numerator ÷ production / denominator, or plain Σ.
   const sum = (role: SensorBreakdown["role"]) =>
     rows.filter((r) => r.role === role).reduce((a, r) => a + r.consumption, 0);
@@ -325,9 +331,15 @@ function InfoButton({
                 <thead>
                   <tr className="text-left text-[10px] uppercase tracking-wide text-zinc-400">
                     <th className="py-1 pr-2 font-medium">Device · Sensor</th>
-                    <th className="py-1 px-1 text-right font-medium">Start reading</th>
-                    <th className="py-1 px-1 text-right font-medium">End reading</th>
-                    <th className="py-1 pl-1 text-right font-medium">Consumption</th>
+                    <th className="py-1 px-1 text-right font-medium">
+                      {card.config?.op === "stockBalance" ? "First data point" : "Start reading"}
+                    </th>
+                    <th className="py-1 px-1 text-right font-medium">
+                      {card.config?.op === "stockBalance" ? "Last data point" : "End reading"}
+                    </th>
+                    <th className="py-1 pl-1 text-right font-medium">
+                      {card.config?.op === "stockBalance" ? "Contribution" : "Consumption"}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -348,18 +360,44 @@ function InfoButton({
                             − minus
                           </span>
                         )}
-                        {!r.hasData && (
-                          <span className="ml-1 text-[10px] text-rose-500">no data</span>
+                        {r.role === "manual" && (
+                          <span className="ml-1 rounded bg-emerald-100 px-1 text-[9px] uppercase text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                            + manual
+                          </span>
+                        )}
+                        {r.role === "manual" ? (
+                          !r.hasData && (
+                            <span className="ml-1 text-[10px] text-zinc-400">no entries in period</span>
+                          )
+                        ) : (
+                          !r.hasData && (
+                            <span className="ml-1 text-[10px] text-rose-500">no data</span>
+                          )
                         )}
                       </td>
-                      <td className="py-1 px-1 text-right tabular-nums">
-                        <div className="text-zinc-800 dark:text-zinc-200">{fmtNum(r.firstVal)}</div>
-                        <div className="text-[9px] text-zinc-400">{fmtTs(r.firstTs)}</div>
-                      </td>
-                      <td className="py-1 px-1 text-right tabular-nums">
-                        <div className="text-zinc-800 dark:text-zinc-200">{fmtNum(r.lastVal)}</div>
-                        <div className="text-[9px] text-zinc-400">{fmtTs(r.lastTs)}</div>
-                      </td>
+                      {r.role === "manual" ? (
+                        // Manual entries have no start/end reading: show how many
+                        // entries were summed and when the latest was made.
+                        <td colSpan={2} className="py-1 px-1 text-right tabular-nums">
+                          <div className="text-zinc-800 dark:text-zinc-200">
+                            {`${r.entries ?? 0} ${(r.entries ?? 0) === 1 ? "entry" : "entries"} summed`}
+                          </div>
+                          <div className="text-[9px] text-zinc-400">
+                            {r.lastTs ? `latest ${fmtTs(r.lastTs)}` : ""}
+                          </div>
+                        </td>
+                      ) : (
+                        <>
+                          <td className="py-1 px-1 text-right tabular-nums">
+                            <div className="text-zinc-800 dark:text-zinc-200">{fmtNum(r.firstVal)}</div>
+                            <div className="text-[9px] text-zinc-400">{fmtTs(r.firstTs)}</div>
+                          </td>
+                          <td className="py-1 px-1 text-right tabular-nums">
+                            <div className="text-zinc-800 dark:text-zinc-200">{fmtNum(r.lastVal)}</div>
+                            <div className="text-[9px] text-zinc-400">{fmtTs(r.lastTs)}</div>
+                          </td>
+                        </>
+                      )}
                       <td className="py-1 pl-1 text-right font-semibold tabular-nums text-indigo-600 dark:text-indigo-300">
                         {fmtNum(r.consumption)}
                       </td>
@@ -368,10 +406,9 @@ function InfoButton({
                 </tbody>
               </table>
               <div className="mt-1 text-[9px] leading-snug text-zinc-400">
-                Start / End are the cumulative-meter readings at the cycle
-                boundaries (06:00 → 06:00 / now). When no point lands exactly on
-                the boundary, the closest logged point within ±1 min is used —
-                the time shown is that actual data point.
+                {card.config?.op === "stockBalance"
+                  ? "Result = first data point + manual entries − last data point. The first / last data points are the main sensor's values at the cycle boundaries (06:00 → 06:00 / now): the closest logged point within ±1 min, otherwise the nearest data point inside the period. Manual entries = every value entered in the period, added up."
+                  : "Start / End are the cumulative-meter readings at the cycle boundaries (06:00 → 06:00 / now). When no point lands exactly on the boundary, the closest logged point within ±1 min is used — the time shown is that actual data point."}
               </div>
               {(() => {
                 const prod = rows.find((r) => r.role === "divisor");
