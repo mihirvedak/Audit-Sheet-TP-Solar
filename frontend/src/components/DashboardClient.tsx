@@ -11,6 +11,7 @@ import {
   fetchSensors,
   liveReading,
   pairsForCard,
+  todayAt6Window,
   type LastDPMap,
   type LiveReading,
   type SensorBreakdown,
@@ -25,6 +26,9 @@ import TrBaseInput, { TR_BASE_DEFAULT } from "./TrBaseInput";
 
 // How often live cards re-read each sensor's latest data point (ms).
 const LIVE_POLL_MS = 60_000;
+
+// Cards that show today's 06:00:00–06:00:04 value (not the Duration window).
+const isAt6 = (c: CardItem) => c.config?.op === "todayAt6";
 
 // Unique device/sensor pairs across a set of cards (for one batched call).
 function uniquePairs(list: CardItem[]): { devID: string; sensor: string }[] {
@@ -123,7 +127,8 @@ export default function DashboardClient({ cards }: { cards: CardItem[] }) {
 
   useEffect(() => {
     // Live cards are NOT windowed — they read latest data points (see below).
-    const configured = cards.filter((c) => c.config || c.formula);
+    // "todayAt6" cards ignore the Duration window too (their own effect below).
+    const configured = cards.filter((c) => (c.config || c.formula) && !isAt6(c));
     if (configured.length === 0) return;
 
     let cancelled = false;
@@ -215,6 +220,52 @@ export default function DashboardClient({ cards }: { cards: CardItem[] }) {
   // and only changes on an explicit user action — a preset/date/periodicity
   // change, or a full page refresh. It does NOT advance with the wall clock.
 
+  // "todayAt6" cards: the data point logged between 06:00:00 and 06:00:04 on
+  // the day the dashboard is open (NA if none), independent of the Duration
+  // window. Fetched at 1 s resolution; re-read daily at 06:01:05 so a page left
+  // open shows the new day's value (before 06:00 → today's window has no data).
+  const at6Cards = useMemo(() => cards.filter(isAt6), [cards]);
+  const [at6Values, setAt6Values] = useState<Map<string, string>>(new Map());
+  const [at6Breakdowns, setAt6Breakdowns] = useState<Map<string, SensorBreakdown[]>>(
+    new Map(),
+  );
+  const [at6Loading, setAt6Loading] = useState(true);
+
+  useEffect(() => {
+    const pairs = uniquePairs(at6Cards);
+    if (pairs.length === 0) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      const ctx = todayAt6Window(Date.now());
+      let map = new Map<string, SensorPoint>();
+      if (Date.now() >= ctx.startMs) {
+        // 1 s before the window as margin; the window itself is applied below.
+        const r = await fetchSensors(pairs, ctx.startMs - 1000, ctx.endMs + 1, undefined, 1);
+        map = r.map;
+      }
+      if (cancelled) return;
+      const nv = new Map<string, string>();
+      const nb = new Map<string, SensorBreakdown[]>();
+      for (const c of at6Cards) {
+        nv.set(c.id, computeCardValue(c, map, ctx));
+        nb.set(c.id, breakdownForCard(c, map, undefined, ctx));
+      }
+      setAt6Values(nv);
+      setAt6Breakdowns(nb);
+      setAt6Loading(false);
+      const next = new Date();
+      next.setHours(6, 1, 5, 0);
+      if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
+      timer = setTimeout(load, next.getTime() - Date.now());
+    };
+    load();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [at6Cards]);
+
   // Live cards show each sensor's LATEST reading, independent of the Duration
   // window, re-read every minute (and when the tab becomes visible again). A
   // reading older than 1 hour is not shown; the card is highlighted instead.
@@ -276,16 +327,22 @@ export default function DashboardClient({ cards }: { cards: CardItem[] }) {
       return liveError ? "NA" : "…";
     }
     if (!card.config && !card.formula) return "NA";
+    if (isAt6(card)) return at6Values.get(card.id) ?? (at6Loading ? "…" : "NA");
     const v = liveValues.get(card.id);
     if (v !== undefined) return v;
     return fetchState === "loading" ? "…" : "NA";
+  }
+
+  // Sensor rows for the ⓘ popover of a windowed / 06:00 card.
+  function breakdownFor(card: CardItem): SensorBreakdown[] | undefined {
+    return isAt6(card) ? at6Breakdowns.get(card.id) : breakdowns.get(card.id);
   }
 
   // Most recent timestamp across all of a card's sensors (the latest device
   // data received), used for the card's "last received" footer.
   function lastTsFor(card: CardItem): string | null {
     if (card.liveConfig) return liveReadings.get(card.id)?.ts ?? null;
-    const bd = breakdowns.get(card.id);
+    const bd = breakdownFor(card);
     if (!bd) return null;
     let max: string | null = null;
     for (const r of bd) {
@@ -460,7 +517,7 @@ export default function DashboardClient({ cards }: { cards: CardItem[] }) {
               card={c}
               value={valueFor(c)}
               breakdown={
-                c.liveConfig ? liveReadings.get(c.id)?.rows : breakdowns.get(c.id)
+                c.liveConfig ? liveReadings.get(c.id)?.rows : breakdownFor(c)
               }
               lastTs={lastTsFor(c)}
               stale={liveReadings.get(c.id)?.stale ?? false}

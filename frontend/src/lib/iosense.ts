@@ -131,6 +131,8 @@ export async function fetchSensors(
   sTime: number,
   eTime: number,
   onProgress?: (map: Map<string, SensorPoint>) => void,
+  /** Seconds between points; only honoured by the server for short windows. */
+  downscale?: number,
 ): Promise<FetchResult> {
   const out = new Map<string, SensorPoint>();
   const lastDPs: LastDPMap = new Map();
@@ -147,7 +149,7 @@ export async function fetchSensors(
       const res = await fetch("/api/iosense", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pairs: batch, sTime, eTime, ssoToken }),
+        body: JSON.stringify({ pairs: batch, sTime, eTime, ssoToken, downscale }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -733,38 +735,57 @@ export function breakdownForCard(
   ctx?: WindowCtx,
 ): SensorBreakdown[] {
   const cfg = card.config;
-  if (cfg?.op === "stockBalance") {
-    // Main sensor: first / last reading, contribution = first − last.
-    // Manual sensors: one row each, contribution = Σ entries in the window.
-    const b = stockBalance(cfg, map, ctx);
-    const main = cfg.numerator[0];
-    const iso = (x: Sample | null) => (x ? new Date(x.t).toISOString() : null);
-    const rows: SensorBreakdown[] = [
+  if (cfg?.op === "todayAt6") {
+    // One row: firstTs = start of the 06:00 window that was read; lastTs /
+    // lastVal = the data point found in it (null when none).
+    const t = cfg.numerator[0];
+    const s = at6Sample(cfg, map, ctx);
+    return [
       {
-        device: main.device,
-        sensor: main.sensor,
+        device: t.device,
+        sensor: t.sensor,
         role: "numerator",
-        firstTs: iso(b.first),
-        firstVal: b.first?.v ?? null,
-        lastTs: iso(b.last),
-        lastVal: b.last?.v ?? null,
-        consumption: b.first && b.last ? b.first.v - b.last.v : 0,
-        hasData: !!(b.first && b.last),
+        firstTs: ctx ? new Date(ctx.startMs).toISOString() : null,
+        firstVal: null,
+        lastTs: s ? new Date(s.t).toISOString() : null,
+        lastVal: s ? s.v : null,
+        consumption: s ? s.v : 0,
+        hasData: !!s,
       },
     ];
-    for (const m of b.manual)
+  }
+  if (cfg?.op === "stockBalance") {
+    // Per tank, in order: the tank sensor's row (first / last data point,
+    // contribution = first − last), then its manual sensor's row
+    // (contribution = Σ entries in the window).
+    const iso = (x: Sample | null) => (x ? new Date(x.t).toISOString() : null);
+    const rows: SensorBreakdown[] = [];
+    for (const k of stockBalance(cfg, map, ctx)) {
       rows.push({
-        device: m.device,
-        sensor: m.sensor,
-        role: "manual",
-        firstTs: null,
-        firstVal: null,
-        lastTs: m.lastTs,
-        lastVal: null,
-        consumption: m.sum,
-        hasData: m.count > 0,
-        entries: m.count,
+        device: k.main.device,
+        sensor: k.main.sensor,
+        role: "numerator",
+        firstTs: iso(k.first),
+        firstVal: k.first?.v ?? null,
+        lastTs: iso(k.last),
+        lastVal: k.last?.v ?? null,
+        consumption: k.first && k.last ? k.first.v - k.last.v : 0,
+        hasData: !!(k.first && k.last),
       });
+      if (k.manual)
+        rows.push({
+          device: k.manual.device,
+          sensor: k.manual.sensor,
+          role: "manual",
+          firstTs: null,
+          firstVal: null,
+          lastTs: k.manual.lastTs,
+          lastVal: null,
+          consumption: k.manual.sum,
+          hasData: k.manual.count > 0,
+          entries: k.manual.count,
+        });
+    }
     return rows;
   }
   if (cfg) {
@@ -864,7 +885,9 @@ export function breakdownForCard(
 
 // Sum 06:00-anchored consumption across a list of terms. With a window context
 // each term = reading(end) − reading(start) (exact 06:00 boundaries); without
-// one it falls back to the plain first/last delta.
+// one it falls back to the plain first/last delta. `any` = at least one term has
+// a data point (IOsense returns an empty entry for a silent sensor, which must
+// give NA, not 0).
 function sumDelta(
   list: { device: string; sensor: string }[],
   map: Map<string, SensorPoint>,
@@ -874,46 +897,77 @@ function sumDelta(
   let any = false;
   for (const t of list) {
     const p = map.get(key(t.device, t.sensor));
-    if (p) any = true;
+    if (p?.data && Object.keys(p.data).length > 0) any = true;
     total += ctx ? boundaryDelta(p, ctx.startMs, ctx.endMs) : cumulativeDelta(p);
   }
   return { total, any };
 }
 
-// Parts of a stock-balance card (op "stockBalance"): the main sensor's first and
-// last reading in the window (same boundary rule as consumption meters) and the
-// manual entries made inside the true window [startMs, endMs].
+// "todayAt6" cards: the window 06:00:00.000 → 06:00:04.999 (local time) on the
+// day of `nowMs`. The card shows the first data point inside it, else NA.
+export const AT6_WINDOW_MS = 5_000; // 06:00:00 … 06:00:04
+export function todayAt6Window(nowMs: number = Date.now()): { startMs: number; endMs: number } {
+  const d = new Date(nowMs);
+  d.setHours(6, 0, 0, 0);
+  const startMs = d.getTime();
+  return { startMs, endMs: startMs + AT6_WINDOW_MS - 1 };
+}
+function at6Sample(
+  cfg: NonNullable<CardItem["config"]>,
+  map: Map<string, SensorPoint>,
+  ctx?: WindowCtx,
+): Sample | null {
+  if (!ctx) return null;
+  const t = cfg.numerator[0];
+  return (
+    samples(map.get(key(t.device, t.sensor))).find(
+      (x) => x.t >= ctx.startMs && x.t <= ctx.endMs,
+    ) ?? null
+  );
+}
+
+// Parts of a stock-balance card (op "stockBalance"), one per tank: the tank
+// sensor numerator[i]'s first and last data point in the window (same boundary
+// rule as consumption meters) and the entries of its manual sensor manual[i]
+// made inside the true window [startMs, endMs].
+interface StockTank {
+  main: { device: string; sensor: string };
+  first: Sample | null;
+  last: Sample | null;
+  manual: { device: string; sensor: string; sum: number; count: number; lastTs: string | null } | null;
+}
 function stockBalance(
   cfg: NonNullable<CardItem["config"]>,
   map: Map<string, SensorPoint>,
   ctx?: WindowCtx,
-): {
-  first: Sample | null;
-  last: Sample | null;
-  manual: { device: string; sensor: string; sum: number; count: number; lastTs: string | null }[];
-} {
-  const main = cfg.numerator[0];
-  const s = samples(map.get(key(main.device, main.sensor)));
-  const first = ctx ? readingSampleAt(s, ctx.startMs) : (s[0] ?? null);
-  const last = ctx ? readingSampleAt(s, ctx.endMs) : (s[s.length - 1] ?? null);
-  const manual = (cfg.manual ?? []).map((t) => {
+): StockTank[] {
+  return cfg.numerator.map((main, i) => {
+    const s = samples(map.get(key(main.device, main.sensor)));
+    const first = ctx ? readingSampleAt(s, ctx.startMs) : (s[0] ?? null);
+    const last = ctx ? readingSampleAt(s, ctx.endMs) : (s[s.length - 1] ?? null);
+    const t = cfg.manual?.[i];
+    if (!t) return { main, first, last, manual: null };
     const inWin = samples(map.get(key(t.device, t.sensor))).filter(
       (x) => !ctx || (x.t >= ctx.startMs && x.t <= ctx.endMs),
     );
     return {
-      device: t.device,
-      sensor: t.sensor,
-      sum: inWin.reduce((a, x) => a + x.v, 0),
-      count: inWin.length,
-      lastTs: inWin.length ? new Date(inWin[inWin.length - 1].t).toISOString() : null,
+      main,
+      first,
+      last,
+      manual: {
+        device: t.device,
+        sensor: t.sensor,
+        sum: inWin.reduce((a, x) => a + x.v, 0),
+        count: inWin.length,
+        lastTs: inWin.length ? new Date(inWin[inWin.length - 1].t).toISOString() : null,
+      },
     };
   });
-  return { first, last, manual };
 }
 
 /**
  * Compute a configured consumption card's value:
- *  - stockBalance        → first reading + Σ manual entries − last reading
+ *  - stockBalance        → Σ per tank (first data point + Σ manual entries − last data point)
  *  - divisor present     → Σ(numerator delta) / production SUM   (SEC, kWh/kWp)
  *  - denominator present → Σ(numerator delta) / Σ(denominator delta)  (ratio)
  *  - neither             → Σ(numerator delta)                    (plain total)
@@ -928,13 +982,24 @@ export function computeCardValue(
 
   const round2 = (n: number) => (Math.round(n * 100) / 100).toString();
 
-  // Stock balance: (first reading + manual entries) − last reading. NA when the
-  // main sensor has no reading in the window; no manual entries count as 0.
+  // Today's 06:00 value: the first data point in ctx (= todayAt6Window), as
+  // recorded; NA when none.
+  if (cfg.op === "todayAt6") {
+    const s = at6Sample(cfg, map, ctx);
+    return s ? round2(s.v) : "NA";
+  }
+
+  // Stock balance: per tank (first data point + manual entries) − last data
+  // point, tanks added. NA when any tank sensor has no data point in the
+  // window; no manual entries count as 0.
   if (cfg.op === "stockBalance") {
-    const b = stockBalance(cfg, map, ctx);
-    if (!b.first || !b.last) return "NA";
-    const manual = b.manual.reduce((a, m) => a + m.sum, 0);
-    return (b.first.v + manual - b.last.v).toFixed(2);
+    const tanks = stockBalance(cfg, map, ctx);
+    let total = 0;
+    for (const k of tanks) {
+      if (!k.first || !k.last) return "NA";
+      total += k.first.v + (k.manual?.sum ?? 0) - k.last.v;
+    }
+    return tanks.length ? total.toFixed(2) : "NA";
   }
 
   // "latest" → most recent reading in the window (last data point), averaged

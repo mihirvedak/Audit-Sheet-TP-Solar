@@ -49,6 +49,12 @@ const fmtTs = (s: string | null): string =>
       })
     : "";
 
+// "09 Dec 2026" / "06:00:02" — for the 06:00 cards, where the seconds matter.
+const fmtDay = (s: string): string =>
+  new Date(s).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+const fmtTime = (s: string): string =>
+  new Date(s).toLocaleTimeString("en-GB", { hour12: false });
+
 // Human-readable "how this value was calculated" line from the sensor rows.
 function calcSummary(
   card: CardItem,
@@ -87,15 +93,37 @@ function calcSummary(
     if (live.op === "scalePct")
       return `(average of latest readings ÷ 6.5) × 100 = ${value}${u}${used}`;
   }
+  if (card.config?.op === "todayAt6") {
+    const r = rows[0];
+    const day = r?.firstTs ? fmtDay(r.firstTs) : "today";
+    if (!r?.hasData || !r.lastTs)
+      return `No data point between 06:00:00 and 06:00:04 on ${day}.`;
+    return `Value logged at ${fmtTime(r.lastTs)} on ${day} (06:00:00–06:00:04) = ${value}${u}`;
+  }
   if (card.config?.op === "latest")
     return `Latest reading in the selected window = ${value}${u}`;
   if (card.config?.op === "stockBalance") {
-    const main = rows.find((r) => r.role === "numerator");
-    if (!main?.hasData) return "No data point from the main sensor in the selected period.";
-    const manual = rows.filter((r) => r.role === "manual").reduce((a, r) => a + r.consumption, 0);
-    return `First data point (${fmtNum(main.firstVal)}) + manual entries (${fmtNum(manual)}) − last data point (${fmtNum(main.lastVal)}) = ${value}${u}`;
+    // Rows come per tank: the tank sensor's row, then its manual sensor's row.
+    const tanks = rows.flatMap((r, i) =>
+      r.role === "numerator"
+        ? [{ main: r, manual: rows[i + 1]?.role === "manual" ? rows[i + 1].consumption : 0 }]
+        : [],
+    );
+    const missing = tanks.find((k) => !k.main.hasData);
+    if (tanks.length === 1 || !tanks.length) {
+      const k = tanks[0];
+      if (!k || missing) return "No data point from the main sensor in the selected period.";
+      return `First data point (${fmtNum(k.main.firstVal)}) + manual entries (${fmtNum(k.manual)}) − last data point (${fmtNum(k.main.lastVal)}) = ${value}${u}`;
+    }
+    if (missing)
+      return `No data point from ${missing.main.device}·${missing.main.sensor} in the selected period.`;
+    const part = (k: (typeof tanks)[number]) =>
+      `${k.main.sensor}: first data point (${fmtNum(k.main.firstVal)}) + manual entries (${fmtNum(k.manual)}) − last data point (${fmtNum(k.main.lastVal)}) = ${fmtNum((k.main.firstVal ?? 0) + k.manual - (k.main.lastVal ?? 0))}`;
+    return `${tanks.map(part).join("; ")}. Total = ${value}${u}`;
   }
   // Consumption cards: Σ numerator ÷ production / denominator, or plain Σ.
+  if (value === "NA" && !rows.some((r) => r.role === "numerator" && r.hasData))
+    return "No data point in the selected period.";
   const sum = (role: SensorBreakdown["role"]) =>
     rows.filter((r) => r.role === role).reduce((a, r) => a + r.consumption, 0);
   const num = sum("numerator");
@@ -277,6 +305,54 @@ function InfoButton({
                   ))}
                 </tbody>
               </table>
+            ) : card.config?.op === "todayAt6" ? (
+              // 06:00 cards: the data point logged in 06:00:00–06:00:04 today.
+              <>
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr className="text-left text-[10px] uppercase tracking-wide text-zinc-400">
+                    <th className="py-1 pr-2 font-medium">Device · Sensor</th>
+                    <th className="py-1 px-1 text-right font-medium">Data point time</th>
+                    <th className="py-1 pl-1 text-right font-medium">Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r, idx) => (
+                    <tr
+                      key={`${r.device}:${r.sensor}:${idx}`}
+                      className="border-t border-zinc-100 align-top dark:border-zinc-800"
+                    >
+                      <td className="py-1 pr-2">
+                        <span className="font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
+                          {r.device}
+                          <span className="text-zinc-400">·{r.sensor}</span>
+                        </span>
+                        {!r.hasData && (
+                          <span className="ml-1 text-[10px] text-rose-500">no data</span>
+                        )}
+                      </td>
+                      <td className="py-1 px-1 text-right tabular-nums">
+                        <div className="text-zinc-800 dark:text-zinc-200">
+                          {r.lastTs ? fmtTime(r.lastTs) : "—"}
+                        </div>
+                        <div className="text-[9px] text-zinc-400">
+                          {r.firstTs ? `window 06:00:00–06:00:04, ${fmtDay(r.firstTs)}` : ""}
+                        </div>
+                      </td>
+                      <td className="py-1 pl-1 text-right font-semibold tabular-nums text-indigo-600 dark:text-indigo-300">
+                        {r.hasData ? fmtNum(r.lastVal) : "NA"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="mt-1 text-[9px] leading-snug text-zinc-400">
+                Shows the value logged between 06:00:00 and 06:00:04 on the day
+                the dashboard is open, as recorded (no calculation). NA when no
+                data point was logged in those 5 seconds. The Duration picker
+                does not apply to this card.
+              </div>
+              </>
             ) : card.liveConfig ? (
               // Live cards: raw latest reading + its timestamp per sensor.
               <>
@@ -407,7 +483,7 @@ function InfoButton({
               </table>
               <div className="mt-1 text-[9px] leading-snug text-zinc-400">
                 {card.config?.op === "stockBalance"
-                  ? "Result = first data point + manual entries − last data point. The first / last data points are the main sensor's values at the cycle boundaries (06:00 → 06:00 / now): the closest logged point within ±1 min, otherwise the nearest data point inside the period. Manual entries = every value entered in the period, added up."
+                  ? "Result = first data point + manual entries − last data point (a card with two tanks adds the result of each tank). The first / last data points are the main sensor's values at the cycle boundaries (06:00 → 06:00 / now): the closest logged point within ±1 min, otherwise the nearest data point inside the period. Manual entries = every value entered in the period, added up."
                   : "Start / End are the cumulative-meter readings at the cycle boundaries (06:00 → 06:00 / now). When no point lands exactly on the boundary, the closest logged point within ±1 min is used — the time shown is that actual data point."}
               </div>
               {(() => {

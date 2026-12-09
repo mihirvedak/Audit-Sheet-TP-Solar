@@ -31,26 +31,39 @@ the fetch method used.
   were removed from this tab on request and stay on PGS Consumption. **psi** on
   pressure cards, no unit on `*_STS1`/`*_STS2`. `BCL3_P1_STS1/STS2` (device but
   no sensor) have no config → NA.
-- **PGS Consumption tab** (rows 254–269, 16 cards) is windowed
+- **PGS Consumption tab** (rows 254–270, 17 cards) is windowed
   (`getAutoDownSampledData`), configured by label in `PGS_CONSUMPTION_CONFIGS`
-  ([`cardConfigs.ts`](frontend/src/lib/cardConfigs.ts)). `op: "latest"` = latest
-  weight in the window: TMA_WT_01/02 = A8·D2/D5, BCL3_WT_01–04 = A9·D2–D5 (kg).
-  `SIL_CONS_01` = `TPSGCPGS_MANUAL`·D0 (kg) and `AR_CONS_01` = `TPSGCPGS_MANUAL`·D1
-  (m³), added 2026-11-24, use the default consumption op (last − first reading in
-  the period); the device exists but had sent no data as of 2026-11-24.
-  **Stock-balance cards** (`op: "stockBalance"`, per the user's sheet of
-  2026-12-07): value = first reading of the main sensor + Σ manual entries in the
-  period − last reading of the main sensor (not clamped, can be negative; NA if
-  the main sensor has no reading in the period; no manual entries → 0). First /
-  last use the same 06:00 boundary snap as consumption meters. Main device =
-  the sheet's "Device id"; manual = `TPSGCPGS_MANUAL`:
-  NH3 = B1·D5 + M·D2, N2O = B1·D37 + M·D3, TMA_CONS_01 = A8·D2 + M·D4,
-  CH4 = B1·D29 + M·D5, H2 = B1·D21 + M·D6, PH3 = B1·D46 + M·D7,
-  BCL3 = B1·D13 + M·D8, TMA_CONS_02 = B1·D5 + M·D8 (as written on the sheet,
-  though B1·D5 is the ammonia total and M·D8 is shared with BCL3).
+  ([`cardConfigs.ts`](frontend/src/lib/cardConfigs.ts)). Names, sensors and
+  units follow the user's sheet of 2026-12-09 (cards renamed `_01` → `_011`,
+  `TMA_CONS_02` → `TMA_CONS_012`; `BCL3_CONS_012` added after `BCL3_CONS_011`).
+  `op: "latest"` = latest weight in the window: TMA_WT_01/02 = A8·D2/D5,
+  BCL3_WT_01–04 = A9·D2–D5 (kg).
+  **06:00 cards** (`op: "todayAt6"`, user request 2026-12-09): the value of the
+  sensor logged between **06:00:00 and 06:00:04** (browser local time = IST) on
+  the day the dashboard is open, as recorded (no calculation); **NA** if no data
+  point falls in those 5 s (also before 06:00). Not tied to the Duration picker.
+  NH3_CONS_011 = B1·D5, N2O_CONS_011 = B1·D37, CH4_CONS_011 = B1·D29,
+  H2_CONS_011 = B1·D21, PH3_CONS_011 = B1·D46 (kL); SIL_CONS_011 =
+  `TPSGCPGS_MANUAL`·D0 and AR_CONS_011 = `TPSGCPGS_MANUAL`·D1 (kg). Fetched in a
+  separate `getAutoDownSampledData` call over 05:59:59 → 06:00:05 with
+  **downscale 1** (the route honours a caller `downscale` only for windows
+  ≤ 10 min); re-read daily at 06:01:05. Real data 2026-12-01…09: B1 logs about
+  once a minute at :32–:33 s past the minute (never inside 06:00:00–06:00:04),
+  so these B1 cards show NA on those days; manual entries are stored at exactly
+  06:00:00.000. B1·D46 (TOL_PHOSPHINE_1_DAY_ACC) resets to ~0 daily at ~06:00.
+  A consumption card shows **NA** when none of its sensors has a data point in
+  the period (IOsense returns an empty entry for a silent sensor; before
+  2026-12-09 that gave 0.00).
+  **Stock-balance cards** (`op: "stockBalance"`): per tank, first data point of
+  the tank sensor + Σ entries of its manual sensor in the period − last data
+  point of the tank sensor; a two-tank card adds both tanks (not clamped, can
+  be negative; NA if any tank sensor has no data point in the period; no manual
+  entries → 0). `manual[i]` belongs to `numerator[i]`. First / last use the same
+  06:00 boundary snap as consumption meters. Manual = `TPSGCPGS_MANUAL` (M):
+  TMA_CONS_011 = A8·D2 + M·D2, TMA_CONS_012 = A8·D5 + M·D3,
+  BCL3_CONS_011 = (A9·D2 + M·D4) + (A9·D3 + M·D5),
+  BCL3_CONS_012 = (A9·D4 + M·D6) + (A9·D5 + M·D7) (kg).
   `…_MANUAL` devices are fetched at ≤ 60 s downscale so entries never merge.
-  Units kg on TMA_CONS_01/02 and BCL3_CONS_01, kL on the other B1 cards, m³ on
-  AR_CONS_01, kg otherwise.
 
 ## IOsense device rate limit (windowed data)
 - `getAutoDownSampledData` allows **100 devices per 30-second window** per

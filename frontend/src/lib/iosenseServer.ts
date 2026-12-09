@@ -99,6 +99,8 @@ interface DevCfg {
 // points; we size it so each sensor returns ~TARGET_POINTS samples. This keeps
 // the response small (and fast to transfer + parse) even for month/year windows.
 const TARGET_POINTS = 240;
+// Longest window for which a caller may request its own (finer) downscale.
+const FINE_MAX_WINDOW_MS = 10 * 60_000;
 function computeDownscale(sTime: number, eTime: number): number {
   const seconds = Math.max(1, (eTime - sTime) / 1000);
   return Math.max(30, Math.round(seconds / TARGET_POINTS));
@@ -308,8 +310,17 @@ export async function fetchSensorsServer(
   sTime: number,
   eTime: number,
   ssoToken?: string,
+  /** Explicit resolution (s) — honoured only for windows ≤ FINE_MAX_WINDOW_MS
+   *  (e.g. 1 s for the 06:00:00–06:00:04 cards), so it can't blow up payloads. */
+  downscaleOverride?: number,
 ): Promise<SensorPoint[]> {
-  const downscale = computeDownscale(sTime, eTime);
+  const fine =
+    downscaleOverride != null &&
+    Number.isFinite(downscaleOverride) &&
+    eTime - sTime <= FINE_MAX_WINDOW_MS;
+  const downscale = fine
+    ? Math.max(1, Math.round(downscaleOverride))
+    : computeDownscale(sTime, eTime);
   // Production divisors (…_PRODUCTION_A1) are SUMMED over the window. They post
   // ~1 point/day, so the normal downsample already keeps every point (24h apart
   // never merge into one bucket) — but we cap their bucket at 1h so denser

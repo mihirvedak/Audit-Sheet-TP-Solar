@@ -4,6 +4,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 // POST { pairs: [{devID, sensor}], sTime, eTime } → { data: SensorPoint[], lastDPs }
+//   optional `downscale` (s) — used only for windows ≤ 10 min (06:00 cards: 1 s)
 // POST { pairs, latest: true }                   → { lastDPs } (live cards; no window)
 // Auth (login + token) happens server-side; the browser never sees a token.
 export async function POST(req: Request) {
@@ -14,8 +15,9 @@ export async function POST(req: Request) {
       eTime?: number;
       ssoToken?: string;
       latest?: boolean;
+      downscale?: number;
     };
-    const { pairs, sTime, eTime, ssoToken, latest } = body;
+    const { pairs, sTime, eTime, ssoToken, latest, downscale } = body;
     if (latest && Array.isArray(pairs) && pairs.length > 0) {
       // Strict: an auth failure becomes a 401 below instead of an empty list.
       return Response.json({ lastDPs: await fetchLastDPs(pairs, ssoToken, true) });
@@ -26,7 +28,13 @@ export async function POST(req: Request) {
     // Windowed data + the latest-DP fallback are independent → fetch in parallel
     // so the slower one doesn't stack on top of the other.
     const [data, lastDPs] = await Promise.all([
-      fetchSensorsServer(pairs, sTime, eTime, ssoToken),
+      fetchSensorsServer(
+        pairs,
+        sTime,
+        eTime,
+        ssoToken,
+        typeof downscale === "number" ? downscale : undefined,
+      ),
       fetchLastDPs(pairs, ssoToken),
     ]);
     return Response.json({ data, lastDPs });

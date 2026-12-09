@@ -247,19 +247,19 @@ function pgsLiveUnit(label: string): string {
 }
 
 const PGS_CONSUMPTION: string[] = [
-  "NH3_CONS_01", "N2O_CONS_01", "TMA_CONS_01", "TMA_CONS_02", "CH4_CONS_01", "H2_CONS_01", "PH3_CONS_01", "BCL3_CONS_01",
-  "TMA_WT_01", "TMA_WT_02", "BCL3_WT_01", "BCL3_WT_02", "BCL3_WT_03", "BCL3_WT_04", "SIL_CONS_01", "AR_CONS_01",
+  "NH3_CONS_011", "N2O_CONS_011", "TMA_CONS_011", "TMA_CONS_012", "CH4_CONS_011", "H2_CONS_011", "PH3_CONS_011",
+  "BCL3_CONS_011", "BCL3_CONS_012",
+  "TMA_WT_01", "TMA_WT_02", "BCL3_WT_01", "BCL3_WT_02", "BCL3_WT_03", "BCL3_WT_04", "SIL_CONS_011", "AR_CONS_011",
 ];
 
 // PGS Consumption display units: kg by default, kL on the TPSGCPGS_B1 gas
-// totalisers, m³ on AR_CONS_01.
+// totalisers (sheet 2026-12-09).
 const PGS_CONSUMPTION_UNIT: Record<string, string> = {
-  NH3_CONS_01: "kL",
-  N2O_CONS_01: "kL",
-  CH4_CONS_01: "kL",
-  H2_CONS_01: "kL",
-  PH3_CONS_01: "kL",
-  AR_CONS_01: "m³",
+  NH3_CONS_011: "kL",
+  N2O_CONS_011: "kL",
+  CH4_CONS_011: "kL",
+  H2_CONS_011: "kL",
+  PH3_CONS_011: "kL",
 };
 
 /* ------------------------------------------------------------------ */
